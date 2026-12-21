@@ -97,6 +97,75 @@ def hasReceipt : Chain → Bool := fun c => c.any id
 
 theorem tE_relink_example : canState [false, true] = false && canState [true] = true := by decide
 
+/-! ## T-B（集体 Gettier 天花板）：真 + 确证 + 聚合 ≠ 知识 -/
+
+/-- 信念：内容是否关于 ground、是否为真、是否被 feed 确证、因果链是否经过 ground -/
+structure Belief where
+  aboutGround : Bool
+  truth : Bool
+  feedJust : Bool
+  fromGround : Bool
+
+/-- Goldman 第三条款不可省略：知识 = 关于 ground ∧ 真 ∧ 因果链经过 ground -/
+def knowsG (b : Belief) : Bool := b.aboutGround && b.truth && b.fromGround
+
+/-- 集体知识（递归定义，不用 List.any；头元素在左保证闭合前缀可约减） -/
+def collectiveKnows : List Belief → Bool
+  | [] => false
+  | b :: r => knowsG b || collectiveKnows r
+
+/-- Gettier 人群：每条信念都关于 ground、都真、都被 feed 确证——
+    但因果链全部绕开 ground（clip 造成，而非成果造成）。 -/
+def gtCrowd : List Belief :=
+  [⟨true, true, true, false⟩, ⟨true, true, true, false⟩, ⟨true, true, true, false⟩]
+
+/-- 逐条审计：全真、全被确证（这两行是"每句皆真"的形式化） -/
+theorem tb_all_true : gtCrowd.all (fun b => b.truth) = true := rfl
+theorem tb_all_justified : gtCrowd.all (fun b => b.feedJust) = true := rfl
+
+/-- 知识为零：聚合不转正——deviant chain 的引理先行 -/
+theorem knowsG_deviant (b : Belief) (h : b.fromGround = false) : knowsG b = false := by
+  cases b with
+  | mk a t f g =>
+      change (a && t && g) = false
+      cases a with
+      | false => rfl
+      | true =>
+          change (t && g) = false
+          cases t with
+          | false => rfl
+          | true => exact h
+
+theorem tb_no_knowledge : collectiveKnows gtCrowd = false := by decide
+
+/-- 追加引理：collectiveKnows 把 ++ 变成 ||（结构归纳） -/
+theorem collectiveKnows_append : ∀ l m : List Belief,
+    collectiveKnows (l ++ m) = (collectiveKnows l || collectiveKnows m) := by
+  intro l
+  induction l with
+  | nil => intro m; rfl
+  | cons x xs ih =>
+      intro m
+      simp only [List.cons_append, collectiveKnows]
+      rw [ih]
+      generalize knowsG x = k
+      cases k with
+      | true => rfl
+      | false => rfl
+
+/-- 聚合不变性：向 deviant 人群追加 fromGround=false 的信念，集体知识仍为 false——
+    "一百万条绕链仍是绕链"的最小形。 -/
+theorem tb_aggregation (b : Belief) (hb : b.fromGround = false) :
+    collectiveKnows (gtCrowd ++ [b]) = false := by
+  have h1 : collectiveKnows [b] = (knowsG b || false) := rfl
+  rw [collectiveKnows_append, tb_no_knowledge, Bool.false_or, h1,
+      knowsG_deviant b hb]
+  rfl
+
+/-- 判别对照：一条从 ground 因果来的信念即产生集体知识——
+    天花板不在"信念数量"，在"链条来源"。 -/
+theorem tb_control : collectiveKnows [⟨true, true, false, true⟩] = true := rfl
+
 /-! ## 空洞比（deletion ratio）作为可判定统计的样例证书 -/
 
 /-- 样例语料：8 条陈述，其中 2 条携带 ground -/
@@ -116,4 +185,6 @@ end Rec
 #print axioms Rec.tD_no_extraction
 #print axioms Rec.tD_no_candidate
 #print axioms Rec.tE_no_republish_repair
+#print axioms Rec.tb_no_knowledge
+#print axioms Rec.tb_aggregation
 #print axioms Rec.emptiness_cert

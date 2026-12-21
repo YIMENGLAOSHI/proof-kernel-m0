@@ -703,6 +703,100 @@ def build_m2(kernel_src):
     return text, tam, marks, summary
 
 
+# =====================================================================
+# M2.5：关联矩阵秩引理的逐图森林证书 + 偏差恒等式（Bias.lean 为条件一般形）
+#   对每个 M2 实例：森林基（列的极大无关组）+ 左逆 + 全列覆盖系数
+#   ⇒ rank ∂₁ = V − comp 被"见证"而非"算出"；恒等式在证书维数上逐图闭合。
+# =====================================================================
+
+def components(v, cols, p):
+    par = list(range(v))
+
+    def find(a):
+        while par[a] != a:
+            par[a] = par[par[a]]
+            a = par[a]
+        return a
+    for c in cols:
+        nz = [i for i, x in enumerate(c) if x % p != 0]
+        for b in nz[1:]:
+            ra, rb = find(nz[0]), find(b)
+            if ra != rb:
+                par[ra] = rb
+    return len({find(i) for i in range(v)})
+
+
+def build_m25(kernel_src, certdefs_src):
+    parts = [kernel_src.rstrip("\n"), certdefs_src.rstrip("\n"),
+             "-- ======== M2 定义段（M25 复用 d1/d2/dims）========"]
+    for (ns, dims, d1, d2, _exp) in M2_INSTANCES:
+        parts.append("\n".join([
+            f"namespace {ns}",
+            f"def dims : List Nat := {lean_list(dims)}",
+            f"def d1 : Mat := {lean_mat(d1)}",
+            f"def d2 : Mat := {lean_mat(d2)}",
+            f"end {ns}",
+        ]))
+    parts.append("-- ======== M2.5：森林证书（穷举生成）；rank∂₁=V−comp 被见证 ========",)
+    parts.append("-- ======== 偏差恒等式逐图闭合：cycle = (E−|F|−|G|) + |G| ========")
+    first = None
+    for (ns, dims, d1, d2, _exp) in M2_INSTANCES:
+        p = 3
+        v, e, f = dims
+        cols1 = [[d1[i][j] for i in range(v)] for j in range(e)]
+        fidx = max_independent_subset(p, cols1)
+        fB = [cols1[j] for j in fidx]
+        fN = find_left_inverse(p, fB)
+        fC = [find_combo(p, fB, c) for c in cols1]
+        comp = components(v, cols1, p)
+        assert len(fB) == v - comp, f"{ns}: 森林规模 ≠ V−comp（{len(fB)} vs {v - comp}）"
+        cols2 = [[d2[i][j] for i in range(e)] for j in range(f)] if f else []
+        gidx = max_independent_subset(p, cols2)
+        gB = [cols2[j] for j in gidx]
+        gN = find_left_inverse(p, gB)
+        gC = [find_combo(p, gB, c) for c in cols2]
+        tns = "M25" + ns[2:]
+        lines = [
+            f"namespace {tns}",
+            f"open {ns}",
+            f"def fB : Mat := {lean_mat(fB)}",
+            f"def fN : Mat := {lean_mat(fN)}",
+            f"def fC : List (List Nat) := {lean_lol(fC)}",
+            f"def gB : Mat := {lean_mat(gB)}",
+            f"def gN : Mat := {lean_mat(gN)}",
+            f"def gC : List (List Nat) := {lean_lol(gC)}",
+            "theorem forest_indp : leftInvOK 3 fN fB = true := rfl",
+            f"theorem forest_spans : imCover 3 {v} d1 fB fC = true := rfl",
+            f"theorem forest_size : fB.length = {v} - {comp} := rfl",
+            "theorem rank_agree : rankF 3 d1 = fB.length := rfl",
+            "theorem g_indp : leftInvOK 3 gN gB = true := rfl",
+            f"theorem g_spans : imCover 3 {e} d2 gB gC = true := rfl",
+            "theorem g_agree : rankF 3 d2 = gB.length := rfl",
+            "theorem bias_certified : cycleRank dims 1 = ((atD dims 1 0 - fB.length - gB.length) + gB.length) := rfl",
+            "end " + tns,
+        ]
+        parts.append("\n".join(lines))
+        if ns == "M2Tri":
+            first = (tns, fB, fC, v, e)
+    parts += [
+        "#print axioms M25Tri.bias_certified",
+        "#print axioms M25Tri.forest_spans",
+        "#print axioms M25S2.bias_certified",
+    ]
+    text = "\n\n".join(parts) + "\n"
+
+    # Tamper6：删边谎称覆盖 + 规模谎言（基于三角图森林）
+    tns, fB, fC, v, e = first
+    short = [row for row in fB[:-1]]
+    tam = text + "\n".join([
+        "",
+        "-- ======== M2.5 阴性对照：两条伪证书必须逐条 REJECTED ========",
+        f"theorem T6a_truncated_spans : imCover 3 {v} M2Tri.d1 {lean_mat(short)} {tns}.fC = true := by decide",
+        f"theorem T6b_forest_size_lie : {tns}.fB.length = {v} := by decide",
+    ]) + "\n"
+    return text, tam
+
+
 def main():
     if not LEAN_EXE.exists():
         print(f"FATAL: 找不到 lean.exe: {LEAN_EXE}")
@@ -762,25 +856,42 @@ def main():
     for (ns, r2, b1, cyc, verd, chii) in m2_summary:
         print(f"  {ns:8s} rank∂₂={r2} 真b₁={b1} 规则={cyc} χ={chii} → {verd}")
 
-    # ---- 5K 内核：Recognition.lean + Tamper5 ----
+    # ---- 5K 内核：Recognition.lean + Tamper5（五条谎言，含 T-B）----
     rec_path = LEAN_DIR / "Recognition.lean"
     if rec_path.exists():
         ok = judge_pass("Recognition.lean", rec_path) and ok
         rec_src = rec_path.read_text(encoding="utf-8")
         tam5 = rec_src.rstrip("\n") + "\n\n" + "\n".join([
-            "-- ======== 5K 内核阴性对照：三条谎言必须逐条 REJECTED ========",
+            "-- ======== 5K 内核阴性对照：五条谎言必须逐条 REJECTED ========",
             "theorem L1_comfort_lie : Rec.refPreserved [false, false, false] = false := by decide",
             "theorem L2_extractor_exists : ∃ E ∈ Rec.candidateEs,",
             "    (E (Rec.visible Rec.w1) = Rec.w1.knows) && (E (Rec.visible Rec.w2) = Rec.w2.knows) := by decide",
             "theorem L3_republish_repairs : Rec.canState [false, true] = true := by decide",
+            "theorem L4_crowd_knows : Rec.collectiveKnows Rec.gtCrowd = true := by decide",
+            "theorem L5_truth_just_enough : Rec.gtCrowd.all (fun b => Rec.knowsG b) = true := by decide",
         ]) + "\n"
         (LEAN_DIR / "Tamper5.lean").write_text(tam5, encoding="utf-8")
         lines5 = tam5.splitlines()
         marks5 = {n: i + 1 for n in ("L1_comfort_lie", "L2_extractor_exists",
-                                     "L3_republish_repairs")
+                                     "L3_republish_repairs", "L4_crowd_knows",
+                                     "L5_truth_just_enough")
                   for i, l in enumerate(lines5) if l.startswith("theorem " + n)}
         ok = judge_pass("Tamper5.lean", LEAN_DIR / "Tamper5.lean",
-                        expect_errors=3, name_re=r"Tamper5\.lean", marks=marks5) and ok
+                        expect_errors=5, name_re=r"Tamper5\.lean", marks=marks5) and ok
+
+    # ---- M2.5：Bias.lean（条件一般形）+ M25.lean（逐图森林证书）+ Tamper6 ----
+    bias_path = LEAN_DIR / "Bias.lean"
+    if bias_path.exists():
+        ok = judge_pass("Bias.lean", bias_path) and ok
+    m25_text, m25_tam = build_m25(kernel_src, certdefs_src)
+    (LEAN_DIR / "M25.lean").write_text(m25_text, encoding="utf-8")
+    ok = judge_pass("M25.lean", LEAN_DIR / "M25.lean") and ok
+    (LEAN_DIR / "Tamper6.lean").write_text(m25_tam, encoding="utf-8")
+    t6lines = m25_tam.splitlines()
+    marks6 = {n: i + 1 for n in ("T6a_truncated_spans", "T6b_forest_size_lie")
+              for i, l in enumerate(t6lines) if l.startswith("theorem " + n)}
+    ok = judge_pass("Tamper6.lean", LEAN_DIR / "Tamper6.lean",
+                    expect_errors=2, name_re=r"Tamper6\.lean", marks=marks6) and ok
 
     print(f"\nRESULT: {'ALL GREEN' if ok else 'FAILED'}")
     return 0 if ok else 1

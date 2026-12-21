@@ -107,6 +107,10 @@ GRIM 跨表一致性判例（`AppGrim2`：三行单表全合法但 1+2≠4 被�
 
 M1：✅ 独立秩/同调证书（基 + 左逆 + 穷举覆盖 + 排列式余子式生成端）——已完成；
 M2：✅ 反例侧批量闭环（`lean/M2.lean`：六实例适用域测绘——cycle-rank 规则在 rank∂₂=0 类上符合、在 rank∂₂>0 类上被拒；χ 奇偶推论"恰好通过/当场失败"双留档；Tamper4 3/3 REJECTED）；
-M2.5：`rank ∂₁ = V − comp` 关联矩阵引理形式化 → 偏差恒等式 `cycle = b₁ + rank ∂₂` 升为一般定理；
+M2.5：✅ `Bias.lean` 条件一般形（omega；标准三公理，按 PKI-2 如实标 AXIOM-DEPENDENT）
++ `M25.lean` 六图关联矩阵秩引理的**森林证书**（`rank∂₁=V−comp` 被见证非算出，空公理集，
+与 `rankF` 交叉一致）+ 偏差恒等式逐图闭合（`bias_certified`）；`Tamper6` 2/2 REJECTED。
+引理的无假设自由证明（森林/连通性形式化）仍为待办。
 M3：“换约束规则”生成器——从已验证命题机械变形系数域/贴附度/单边条件，回灌 M1/M2，统计迁移成功率；
-5K：✅ `Recognition.lean`（T-A/T-D/T-E 内核化 + Tamper5）——已完成；T-B 有限影子与链衰减模型列入后续。
+5K：✅ `Recognition.lean`（T-A/T-D/T-E/T-B 内核化 + Tamper5 五条谎言 5/5 REJECTED）——已完成；
+链衰减模型与 T-C 形式化列入后续。

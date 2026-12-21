@@ -29,6 +29,8 @@
 | GRIM 跨表：三行单表全合法（0.5×2, 1.0×2, 1.0×4）但 1+2≠4 | `AppGrim2.cross_violation` | **跨表违反成立** |
 | 跨表对照：总量 0.75×4=3=ΣTᵢ 且格点合法 | `AppGrim2.control_consistent` | 通过（防逢数必疑） |
 | 谎言 L1"指称已死" / L2"存在提取函数" / L3"追加 true 环即修复" | `Tamper5.lean` | **3/3 REJECTED** |
+| T-B 集体 Gettier：人群全真全确证但零知识（`tb_no_knowledge`）；聚合不变性（`tb_aggregation`，追加任意 deviant 信念仍零知识）；对照：一条 fromGround=true 即产生集体知识（`tb_control`） | `Recognition.lean` T-B 段 | 通过（空公理集） |
+| 谎言 L4"人群确实知道了" / L5"真+确证即知识" | `Tamper5.lean` | **5/5 REJECTED** |
 | 谎言 A4"跨表自洽"（1+2=4） | `Tamper3.lean` | **REJECTED** |
 
 全部打印定理 `#print axioms` 为空集。
