@@ -593,6 +593,104 @@ def build_app(kernel_src, certdefs_src):
     return text, tam, marks
 
 
+# =====================================================================
+# M2：批量反例闭环——cycle-rank 规则（b₁ ?= E−V+comp）的适用域测绘
+#   六实例（p=3 定向规约）：rank∂₂=0 组（三角图/T²/Σ₂）内核判"符合"；
+#   rank∂₂>0 组（S²/Klein/RP²）内核判"反例"；χ 奇偶推论在 Klein 上"恰好通过"、
+#   在 RP² 上"当场失败"——双层留档。
+# =====================================================================
+
+M2_INSTANCES = [
+    # (ns, dims, d1_mod3, d2_mod3, expect)  expect: "agree" | "refute"
+    ("M2Tri", [3, 3, 0],
+     [[2, 2, 0], [1, 0, 2], [0, 1, 1]],
+     [[], [], []], "agree"),
+    ("M2T2", [1, 2, 1],
+     [[0, 0]],
+     [[0], [0]], "agree"),
+    ("M2Sig2", [1, 4, 1],
+     [[0, 0, 0, 0]],
+     [[0], [0], [0], [0]], "agree"),
+    ("M2S2", [4, 6, 4],
+     [[2, 2, 2, 0, 0, 0], [1, 0, 0, 2, 2, 0], [0, 1, 0, 1, 0, 2], [0, 0, 1, 0, 1, 1]],
+     [[1, 1, 0, 0], [2, 0, 1, 0], [0, 2, 2, 0], [1, 0, 0, 1], [0, 1, 0, 2], [0, 0, 1, 1]], "refute"),
+    ("M2K", [1, 2, 1],
+     [[0, 0]],
+     [[0], [2]], "refute"),
+    ("M2RP2", [1, 1, 1],
+     [[0]],
+     [[2]], "refute"),
+]
+
+
+def build_m2(kernel_src):
+    parts = [kernel_src.rstrip("\n"),
+             "-- ======== M2：cycle-rank 规则批量裁决（p=3，全部 wf/复形/E-P 内核自证）========"]
+    summary = []
+    for (ns, dims, d1, d2, expect) in M2_INSTANCES:
+        p = 3
+        v, e, f = dims
+        prod = matmul_q(d1, d2 if f else [[] for _ in range(v)])
+        assert all(x % 3 == 0 for row in prod for x in row), f"{ns}: 复形条件预筛失败"
+        r1 = rank_fp(p, d1)
+        r2 = rank_fp(p, d2) if f else 0
+        b1 = (e - r1) - r2
+        cyc = e - v + 1
+        ok = (b1 == cyc)
+        assert (expect == "agree") == ok, f"{ns}: 预筛与预期违背 (b1={b1}, rule={cyc})"
+        chi = v - e + f
+        lines = [
+            f"namespace {ns}",
+            f"def dims : List Nat := {lean_list(dims)}",
+            f"def d1 : Mat := {lean_mat(d1)}",
+            f"def d2 : Mat := {lean_mat(d2)}",
+            f"theorem wf_ok : wf 3 d1 && wf 3 d2 := rfl",
+            f"theorem complex_ok : matMulF 3 d1 d2 == zeroMat {v} {f} := rfl",
+            f"theorem rank_d1 : rankF 3 d1 = {r1} := rfl",
+            f"theorem rank_d2 : rankF 3 d2 = {r2} := rfl",
+            f"theorem betti1 : atD (bettiF 3 dims d1 d2) 1 0 = {b1} := rfl",
+            f"theorem rule_pred : cycleRank dims 1 = {cyc} := rfl",
+        ]
+        if ok:
+            lines.append("theorem rule_agrees : cycleRank dims 1 = atD (bettiF 3 dims d1 d2) 1 0 := rfl")
+        else:
+            lines.append("theorem rule_refuted : cycleRank dims 1 ≠ atD (bettiF 3 dims d1 d2) 1 0 := by decide")
+        # χ 奇偶推论（另一条病规则："闭曲面 χ 必为偶数"）
+        if ns == "M2K":
+            lines.append("theorem chi_even_parity_passes : (chi dims) % 2 = 0 := by decide")
+        if ns == "M2RP2":
+            lines.append("theorem chi_even_parity_fails : (chi dims) % 2 = 1 := by decide")
+        lines.append(f"end {ns}")
+        parts.append("\n".join(lines))
+        summary.append((ns, r2, b1, cyc, "agree" if ok else "REFUTED", chi))
+    parts += [
+        "#print axioms M2Tri.rule_agrees",
+        "#print axioms M2T2.rule_agrees",
+        "#print axioms M2Sig2.rule_agrees",
+        "#print axioms M2S2.rule_refuted",
+        "#print axioms M2K.rule_refuted",
+        "#print axioms M2RP2.rule_refuted",
+        "#print axioms M2K.chi_even_parity_passes",
+    ]
+    text = "\n\n".join(parts) + "\n"
+
+    # tamper4：关于"符合组"的谎 + 复形破坏
+    bad_d2 = [[1, 1, 0, 0], [2, 0, 1, 0], [0, 2, 2, 0], [0, 0, 0, 1], [0, 1, 0, 2], [0, 0, 1, 1]]
+    kl = len(kernel_src.rstrip("\n").splitlines())
+    tail = [
+        "",
+        "-- ======== M2 阴性对照：三条谎言必须逐条 REJECTED ========",
+        "theorem B1_torus_not_refuted : (2 : Nat) ≠ 2 := by decide",
+        "theorem B2_klein_agrees : (2 : Nat) = 1 := by decide",
+        f"def bad_d2 : Mat := {lean_mat(bad_d2)}",
+        f"def sd1 : Mat := {lean_mat(M2_INSTANCES[3][2])}",
+        "theorem B3_broken_s2 : judge 3 [4, 6, 4] sd1 bad_d2 = true := by decide",
+    ]
+    tam = kernel_src.rstrip("\n") + "\n" + "\n".join(tail) + "\n"
+    marks = {"B1_torus_not_refuted": kl + 3, "B2_klein_agrees": kl + 4, "B3_broken_s2": kl + 7}
+    return text, tam, marks, summary
+
+
 def main():
     if not LEAN_EXE.exists():
         print(f"FATAL: 找不到 lean.exe: {LEAN_EXE}")
@@ -640,6 +738,17 @@ def main():
     (LEAN_DIR / "Tamper3.lean").write_text(app_tam, encoding="utf-8")
     ok = judge_pass("Tamper3.lean", LEAN_DIR / "Tamper3.lean",
                     expect_errors=3, name_re=r"Tamper3\.lean", marks=app_marks) and ok
+
+    # ---- M2：cycle-rank 规则批量裁决 ----
+    m2_text, m2_tam, m2_marks, m2_summary = build_m2(kernel_src)
+    (LEAN_DIR / "M2.lean").write_text(m2_text, encoding="utf-8")
+    ok = judge_pass("M2.lean", LEAN_DIR / "M2.lean") and ok
+    (LEAN_DIR / "Tamper4.lean").write_text(m2_tam, encoding="utf-8")
+    ok = judge_pass("Tamper4.lean", LEAN_DIR / "Tamper4.lean",
+                    expect_errors=3, name_re=r"Tamper4\.lean", marks=m2_marks) and ok
+    print("\n[m2-summary] 规则适用域测绘（内核裁决后）：")
+    for (ns, r2, b1, cyc, verd, chii) in m2_summary:
+        print(f"  {ns:8s} rank∂₂={r2} 真b₁={b1} 规则={cyc} χ={chii} → {verd}")
 
     print(f"\nRESULT: {'ALL GREEN' if ok else 'FAILED'}")
     return 0 if ok else 1
