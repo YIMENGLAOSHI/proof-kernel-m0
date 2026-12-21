@@ -14,13 +14,14 @@
 ```
 certificates/cell_complexes.json     源数据：Z 上带符号边界矩阵 + 候选秩/Betti（仅候选！）
         │
-tools/check.py                       独立预筛：fractions 精确 ℚ 消元 + mod-p 消元（Python 实现）
-        │ 发射候选命题                  ——预筛不是裁判，只负责生成 Lean 定理
+tools/check.py                       预筛（第二技术）：fractions 精确 ℚ 消元，独立重算
+        │ 发射候选命题                  M1 证书（第三技术）：穷举基/左逆/系数 + 排列式余子式
+        ▼                              ——只生成，不裁决
+lean/Kernel.lean + lean/M0.lean      裁判 A：Lean 内核重算（rankF，消去法）
+lean/CertDefs.lean + lean/M1.lean    裁判 B：声明式等式见证（闭合/左逆/穷举覆盖），
+        │                            rankF 在 M1 中被降级为被测对象（agree_* 交叉核对）
         ▼
-lean/Kernel.lean + lean/M0.lean      唯一裁判：Lean 4.37.1 内核
-        │                              秩/复形条件/Euler–Poincaré 全部由内核自减重算
-        ▼
-lean/Tamper.lean                     阴性对照：三条被篡改的伪定理必须逐条编译失败
+lean/Tamper.lean + lean/Tamper2.lean 阴性对照：两组共 6 条被篡改伪定理必须逐条编译失败
 ```
 
 ## M0 判定结果（2026-12-21，Lean 4.37.1，无 mathlib，无 sorry，无 native_decide）
@@ -33,15 +34,24 @@ lean/Tamper.lean                     阴性对照：三条被篡改的伪定理�
 | N1 | 篡改：对 tetra 的 `d1` 声称 `rank=4`（真值 3） | **REJECTED** | — |
 | N2 | 篡改：破坏 `∂₁∂₂=0` 后声称 `judge=true` | **REJECTED** | — |
 | N3 | 篡改：把未约化的 `[[2]]` 当作 𝔽₂ 矩阵声称 `judge=true` | **REJECTED** | — |
+| M1 | 换**声明式证书**重判全部同题：ker/im 基 + 左逆见证无关 + 全空间穷举覆盖（四面体 64 点逐点作证），Betti 由被见证维数给出，E-P 在证书上复证；`rankF` 降级为被测对象（`agree_*` 交叉核对） | 全部通过（`rfl`） | **空** |
+| M1N1 | 伪证书：左逆 `N` 换成全零矩阵 | **REJECTED** | — |
+| M1N2 | 伪证书：核基删掉一个真实环仍谎称覆盖 | **REJECTED** | — |
+| M1N3 | 伪证书：像空间某列的组合系数改为全零 | **REJECTED** | — |
 
-`#print axioms` 审计原样记录在 `docs/m0_report.md`。所有等式判定为 term-mode `rfl`，
+`#print axioms` 审计原样记录在 `docs/m0_report.md` 与 `docs/m1_report.md`。所有等式判定为 term-mode `rfl`，
 不等式判定为 `by decide`（构造性 Decidable 实例），公理集为空的代价是内核里
 **不允许使用 `List.getD`**（其核心库实现带入 `Classical.choice`），已用纯结构递归 `atD` 替代。
 
+M1 开发中还留下一条真实判例：Python 穷举序与 Lean `vecsP` 枚举序错位（MSB vs LSB），
+`p=2,n=1` 的实例恰好掩盖、`p=2,n=4/6` 的实例当场编译失败——**"部分通过"藏 bug，内核必咬**
+（详见 `docs/m1_report.md`）。
+
 ## 为什么这算“硬裁判”而不算“AI 自评”
 
-1. Python 侧只**提议**数值；Lean 侧用**不同实现**（纯 Nat 模 p 行阶梯 vs fractions 有理数消元）
-   **重算并盖章**。提议者不是裁判。
+1. Python 侧只**提议**数值并用 ℚ 消元预筛；Lean 侧 M0 用不同实现（纯 Nat 模 p 行阶梯）
+   **重算**，M1 更进一步用**声明式等式见证**（基+左逆+穷举覆盖）独立裁决——
+   三种技术互相核对，提议者始终不是裁判。
 2. 阴性对照证明对抗性：改一位证书，内核立刻拒绝——这正是 CDSI 的
    “方格被 Ellenbroek–Mao 证伪”式的外部打脸能力，第一次在形式层复现。
 3. T3 的 `naive_rule_coincides` 把**病规则通过单例测试的机制**留档成定理：
@@ -55,18 +65,21 @@ elan toolchain install stable
 python3 tools/check.py        # 预筛 + 发射 + 裁决 + 阴性对照，全绿退出码 0
 # 或直接只读内核：
 lean lean/M0.lean             # 0 error + 六行 "does not depend on any axioms"
-lean lean/Tamper.lean         # 预期恰好三条 error（阴性对照必须失败）
+lean lean/M1.lean             # 0 error：声明式证书判定 + agree_* 交叉核对
+lean lean/Tamper.lean         # 预期 3 条 error（M0 阴性对照必须失败）
+lean lean/Tamper2.lean        # 预期 6 条 error（M1 阴性对照必须失败，每伪定理 2 条）
 ```
 
-## 边界与承诺（M0 不装 M1）
+## 边界与承诺
 
-- M0 的秩判定与预筛是**同数学、异实现**；M1 将升级为独立**子式/阶梯证书**双侧核验，
-  使“秩”这一概念本身也被外部见证。
+- ~~M0 的秩判定与预筛是同数学、异实现~~ **M1 已兑现**：判定侧改为声明式等式见证
+  （穷举 + 排列余子式 + 左逆），与两侧消元实现构成三技术互证；`rankF` 仅作被测对象。
+- 穷举覆盖受 `pⁿ` 规模限制（当前 n≤6, p≤3）；更大复形需阶梯证书（M1.5 备选）。
 - 系数域固定 `p ∈ {2,3}`，逆元表硬编码；更大复形需要 fuel 重估（当前 fuel = 行数+列数）。
 - 全程无训练、无外部 API、无随机性。证书 JSON 是唯一输入面。
 
 ## 路线图挂钩
 
-M1：独立秩证书（极大非零子式 + 行组合见证）；
+M1：✅ 独立秩/同调证书（基 + 左逆 + 穷举覆盖 + 排列式余子式生成端）——已完成；
 M2：反例侧闭环（对“看起来对”的规则批量找见证，先杀 `cycle_rank` 的兄弟规则：`χ=2−2g` 对不可定向曲面）；
 M3：“换约束规则”生成器——从已验证命题机械变形系数域/贴附度/单边条件，回灌 M1/M2，统计迁移成功率。

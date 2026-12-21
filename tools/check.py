@@ -1,15 +1,16 @@
 ﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""tools/check.py — M0: 证书预筛 → Lean 定理发射 → 内核裁决 → 阴性对照。
+"""tools/check.py — M0+M1: 证书预筛 → Lean 定理发射 → 内核裁决 → 阴性对照。
 
-分工（这是整个 MVP 的宪法）：
-  * certificates/cell_complexes.json          源数据（Z 上带符号边界矩阵 + 候选秩/Betti）
-  * 本脚本                                    独立实现（fractions 精确 ℚ 消元 + mod-p 消元）
-                                              做预筛，并把候选值发射成 Lean 命题——只生成，不裁决
-  * lean/Kernel.lean + lean/M0.lean           Lean 内核重算并裁决（唯一裁判；rfl/decide）
-  * lean/Tamper.lean                          阴性对照：被篡改的“定理”必须按行号逐条编译失败
+分工（整个 MVP 的宪法）：
+  * certificates/cell_complexes.json  源数据（Z 带符号边界矩阵 + 候选值，仅候选）
+  * 本脚本 M0 预筛                     fractions 精确 ℚ 消元 + mod-p 消元（第二技术）
+  * 本脚本 M1 证书生成                 纯穷举/排列式余子式/伴随（第三技术，不用消元）
+  * lean/M0.lean                       内核用 rankF（消去法）重算裁决 —— M0
+  * lean/M1.lean                       内核只验声明式等式（closed/indp/cover）—— M1，
+                                       消去法 rankF 在此仅作被测对象交叉核对
+  * lean/Tamper.lean, lean/Tamper2.lean 两组阴性对照，必须逐条编译失败
 
-等式类判定用 term-mode `rfl`（纯 kernel 自减）；反向不等式（≠）用 `by decide`。
 退出码 0 = 全绿。
 """
 import json
@@ -18,6 +19,7 @@ import re
 import subprocess
 import sys
 from fractions import Fraction
+from itertools import combinations, permutations, product
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -25,8 +27,10 @@ CERT = ROOT / "certificates" / "cell_complexes.json"
 LEAN_DIR = ROOT / "lean"
 LEAN_EXE = Path(os.path.expanduser("~")) / ".elan" / "bin" / "lean.exe"
 
+# =====================================================================
+# M0：ℚ 精确消元 + mod-p 消元（预筛侧，独立于 Lean 的另一实现）
+# =====================================================================
 
-# ---------- 独立 ℚ 秩（分数消元；与 Lean 侧纯 mod-p Nat 算法是不同实现） ----------
 def rank_q(mat):
     rows = [[Fraction(x) for x in r] for r in mat]
     n_rows, n_cols = len(rows), (len(rows[0]) if rows else 0)
@@ -91,11 +95,14 @@ def lean_mat(mat):
     return "[" + ", ".join("[" + ", ".join(map(str, row)) + "]" for row in mat) + "]"
 
 
+def lean_lol(xss):
+    return "[" + ", ".join("[" + ", ".join(map(str, xs)) + "]" for xs in xss) + "]"
+
+
 def lean_list(xs):
     return "[" + ", ".join(map(str, xs)) + "]"
 
 
-# ---------- 预筛 ----------
 def pre_screen(cert):
     v, e, f = dims = cert["dims"]
     d1q, d2q = cert["d1_q"], cert["d2_q"]
@@ -104,7 +111,7 @@ def pre_screen(cert):
     assert matmul_q(d1q, d2q) == [[0] * f for _ in range(v)], \
         f'{cert["id"]}: Z 复形条件 d1*d2=0 失败'
     r1q, r2q = rank_q(d1q), rank_q(d2q)
-    print(f'[prescreen] {cert["id"]}: d1*d2=0 (Z) 通过; rank_Q = ({r1q}, {r2q})')
+    print(f'[prescreen/M0] {cert["id"]}: d1*d2=0 (Z) 通过; rank_Q = ({r1q}, {r2q})')
     out = []
     for cl in cert["claims"]:
         p = cl["p"]
@@ -115,12 +122,327 @@ def pre_screen(cert):
         assert cl["rank_d1"] == r1p and cl["rank_d2"] == r2p, f'{cert["id"]}/p={p}: 候选秩不等于预筛'
         assert cl["betti"] == betti(dims, r1p, r2p), f'{cert["id"]}/p={p}: 候选 Betti 不等于预筛'
         assert alter_sum(cl["betti"]) == v - e + f, f'{cert["id"]}/p={p}: 候选值违反 E-P'
-        print(f'[prescreen] {cert["id"]} p={p}: 候选值与独立预筛一致 (faithful={faithful})')
+        print(f'[prescreen/M0] {cert["id"]} p={p}: 候选值一致 (faithful={faithful})')
         out.append((p, d1p, d2p, cl))
     return out
 
 
-# ---------- 发射正常裁决文件 ----------
+# =====================================================================
+# M1：穷举式证书生成 —— 全程不用消去法
+#   独立性：s 个向量的全部 s×s 子式按排列展开求 det（余子式路线）
+#   左逆：逐行在 𝔽_p^n 中穷举
+#   覆盖/组合系数：在 𝔽_p^k 中穷举
+# =====================================================================
+
+def dot_mod(p, u, v):
+    return sum(a * b for a, b in zip(u, v)) % p
+
+
+def matvec(p, A, x):
+    return [dot_mod(p, r, x) for r in A]
+
+
+def det_perm(p, M):
+    """排列展开行列式（Leibniz），M 为 k×k，元素已约化。k=0 → 1。"""
+    k = len(M)
+    if k == 0:
+        return 1 % p
+    s = 0
+    for sigma in permutations(range(k)):
+        invn = sum(1 for a in range(k) for b in range(a + 1, k) if sigma[a] > sigma[b])
+        term = 1
+        for i in range(k):
+            term *= M[i][sigma[i]]
+        s += term if invn % 2 == 0 else -term
+    return s % p
+
+
+def independent(p, vecs):
+    """vecs（行=向量，长 n）线性无关 ⟺ ∃ 无关的 s×s 子式（列取遍组合）"""
+    s = len(vecs)
+    if s == 0:
+        return True
+    n = len(vecs[0])
+    for cols in combinations(range(n), s):
+        M = [[vecs[i][c] for i in range(s)] for c in cols]  # 行=选定坐标, 列=向量
+        if det_perm(p, M) % p != 0:
+            return True
+    return False
+
+
+def max_independent_subset(p, vecs):
+    """贪心 + 子式独立性检验（返回索引；检验本身非消元）"""
+    chosen = []
+    for i in range(len(vecs)):
+        if independent(p, [vecs[j] for j in chosen] + [vecs[i]]):
+            chosen.append(i)
+    return chosen
+
+
+def find_left_inverse(p, B):
+    """N (k×n): N·(B列化) = I_k。逐行穷举 𝔽_p^n。"""
+    if not B:
+        return []
+    k, n = len(B), len(B[0])
+    rows = []
+    for i in range(k):
+        found = None
+        for r in product(range(p), repeat=n):
+            if all(dot_mod(p, r, B[j]) == (1 if j == i else 0) for j in range(k)):
+                found = list(r)
+                break
+        if found is None:
+            raise AssertionError("left inverse not found for a purported basis")
+        rows.append(found)
+    return rows
+
+
+def find_combo(p, B, x):
+    """c ∈ 𝔽_p^k: Σ cᵢBᵢ = x（穷举）"""
+    k = len(B)
+    for c in product(range(p), repeat=k):
+        if [sum(c[i] * B[i][j] for i in range(k)) % p for j in range(len(x))] == x:
+            return list(c)
+    raise AssertionError("membership failed")
+
+
+def all_vecs(p, n):
+    """严格镜像 Lean vecsP 的枚举顺序（新数字前插、外层按 prev 序）。
+    两侧顺序必须逐点一致，否则 cover 的 zip 配对会错位。"""
+    if n == 0:
+        return [[]]
+    prev = all_vecs(p, n - 1)
+    return [[d] + pre for pre in prev for d in range(p)]
+
+
+def gen_certificate(p, dims, d1, d2):
+    v, e, f = dims
+    # ker ∂₀ = C₀：单位基 + 恒等覆盖 + I 左逆
+    k0B = [[1 if j == i else 0 for j in range(v)] for i in range(v)]
+    k0N = [list(r) for r in eye(v)] if v else []
+    k0C = all_vecs(p, v)  # 单位基下系数即向量本身
+    # im ∂₁：d1 列的极大无关组
+    cols1 = [ [d1[i][j] for i in range(v)] for j in range(e) ]
+    i1idx = max_independent_subset(p, cols1)
+    i1B = [cols1[j] for j in i1idx]
+    i1N = find_left_inverse(p, i1B)
+    i1C = [find_combo(p, i1B, c) for c in cols1]
+    # ker ∂₁：穷举判定 + 极大无关组为基 + 逐点组合系数（非核点给占位 []）
+    ker1 = [x for x in all_vecs(p, e) if all(y == 0 for y in matvec(p, d1, x))]
+    bidx = max_independent_subset(p, ker1)
+    k1B = [ker1[j] for j in bidx]
+    k1N = find_left_inverse(p, k1B)
+    k1C = []
+    for x in all_vecs(p, e):
+        if all(y == 0 for y in matvec(p, d1, x)):
+            k1C.append(find_combo(p, k1B, x))
+        else:
+            k1C.append([])
+    # im ∂₂ / ker ∂₂ 同理
+    cols2 = [ [d2[i][j] for i in range(e)] for j in range(f) ]
+    i2idx = max_independent_subset(p, cols2)
+    i2B = [cols2[j] for j in i2idx]
+    i2N = find_left_inverse(p, i2B)
+    i2C = [find_combo(p, i2B, c) for c in cols2]
+    ker2 = [x for x in all_vecs(p, f) if all(y == 0 for y in matvec(p, d2, x))]
+    bidx2 = max_independent_subset(p, ker2)
+    k2B = [ker2[j] for j in bidx2]
+    k2N = find_left_inverse(p, k2B)
+    k2C = []
+    for x in all_vecs(p, f):
+        if all(y == 0 for y in matvec(p, d2, x)):
+            k2C.append(find_combo(p, k2B, x))
+        else:
+            k2C.append([])
+    return {
+        "k0": (k0B, k0N, k0C), "k1": (k1B, k1N, k1C), "k2": (k2B, k2N, k2C),
+        "i1": (i1B, i1N, i1C), "i2": (i2B, i2N, i2C),
+    }
+
+
+def eye(n):
+    return [[1 if j == i else 0 for j in range(n)] for i in range(n)]
+
+
+# ---------- M1 发射 ----------
+def emit_m1_ns(name, base_ns, p, dims, cert, betti_expected):
+    v, e, f = dims
+    k0B, k0N, k0C = cert["k0"]
+    k1B, k1N, k1C = cert["k1"]
+    k2B, k2N, k2C = cert["k2"]
+    i1B, i1N, i1C = cert["i1"]
+    i2B, i2N, i2C = cert["i2"]
+    lines = [
+        f"namespace {name}",
+        f"open {base_ns}",
+        f"def k0B : Mat := {lean_mat(k0B)}",
+        f"def k0N : Mat := {lean_mat(k0N)}",
+        f"def k0C : List (List Nat) := {lean_lol(k0C)}",
+        f"def k1B : Mat := {lean_mat(k1B)}",
+        f"def k1N : Mat := {lean_mat(k1N)}",
+        f"def k1C : List (List Nat) := {lean_lol(k1C)}",
+        f"def k2B : Mat := {lean_mat(k2B)}",
+        f"def k2N : Mat := {lean_mat(k2N)}",
+        f"def k2C : List (List Nat) := {lean_lol(k2C)}",
+        f"def i1B : Mat := {lean_mat(i1B)}",
+        f"def i1N : Mat := {lean_mat(i1N)}",
+        f"def i1C : List (List Nat) := {lean_lol(i1C)}",
+        f"def i2B : Mat := {lean_mat(i2B)}",
+        f"def i2N : Mat := {lean_mat(i2N)}",
+        f"def i2C : List (List Nat) := {lean_lol(i2C)}",
+        # --- 平凡 im ∂₃ = {0}：空基（indp 与 cover 均自动成立） ---
+        "theorem i3_indp : leftInvOK p ([] : Mat) ([] : Mat) = true := rfl",
+        # --- ker ∂₀ = C₀ ---
+        f"theorem k0_indp : leftInvOK p k0N k0B = true := rfl",
+        f"theorem k0_cover : plainCover p {v} k0B k0C = true := rfl",
+        # --- ∂₁ 证书 ---
+        "theorem k1_closed : kerClosed p d1 k1B = true := rfl",
+        "theorem k1_indp : leftInvOK p k1N k1B = true := rfl",
+        "theorem k1_cover : kerCover p d1 k1B k1C = true := rfl",
+        "theorem i1_indp : leftInvOK p i1N i1B = true := rfl",
+        f"theorem i1_cover : imCover p {v} d1 i1B i1C = true := rfl",
+        # --- ∂₂ 证书 ---
+        "theorem k2_closed : kerClosed p d2 k2B = true := rfl",
+        "theorem k2_indp : leftInvOK p k2N k2B = true := rfl",
+        "theorem k2_cover : kerCover p d2 k2B k2C = true := rfl",
+        "theorem i2_indp : leftInvOK p i2N i2B = true := rfl",
+        f"theorem i2_cover : imCover p {e} d2 i2B i2C = true := rfl",
+        # --- 复形（像入核）：∂₁∂₂ = 0 ---
+        f"theorem im2_in_ker : matMulF p d1 d2 == zeroMat {v} {f} := rfl",
+        # --- 证书 Betti 与 E-P（此时 Betti 完全由被见证维数给出） ---
+        f"theorem betti_cert : certBetti k0B.length i1B.length k1B.length i2B.length k2B.length = {lean_list(betti_expected)} := rfl",
+        f"theorem euler_certified : alterSum (certBetti k0B.length i1B.length k1B.length i2B.length k2B.length) == chi dims := rfl",
+        # --- 总体判定合取（注意 imCover 的 n = 基向量长度 = d 的行数） ---
+        f"theorem cert_d1 : certOK p d1 {v} k1B k1N k1C i1B i1N i1C = true := rfl",
+        f"theorem cert_d2 : certOK p d2 {e} k2B k2N k2C i2B i2N i2C = true := rfl",
+        # --- M0 算法降级为被测对象：rankF 必须与证书维数一致 ---
+        "theorem agree_rank_d1 : rankF p d1 = i1B.length := rfl",
+        "theorem agree_rank_d2 : rankF p d2 = i2B.length := rfl",
+        "theorem agree_ker1_dim : atD dims 1 0 - rankF p d1 = k1B.length := rfl",
+        "theorem agree_ker2_dim : atD dims 2 0 - rankF p d2 = k2B.length := rfl",
+        f"end {name}",
+    ]
+    return "\n".join(lines)
+
+
+def build_m1(kernel_src, certdefs_src, screened):
+    parts = [
+        kernel_src.rstrip("\n"),
+        certdefs_src.rstrip("\n"),
+        "-- ======== M0 定义段（p/dims/d1/d2 及 M0 判定，M1 复用）========",
+    ]
+    parts += m0_ns_blocks(screened)
+    parts += [
+        "-- ======== M1 证书部分：由 tools/check.py 穷举生成；判定=声明式等式 ========",
+        "-- ======== 消去法 rankF 在本节只出现在 agree_* 交叉核对中 ========",
+    ]
+    base_ns = {"tetra": "Tetra", "rp2": "RP2"}
+    for cert, claims in screened:
+        for (p, d1, d2, cl) in claims:
+            certc = gen_certificate(p, cert["dims"], d1, d2)
+            if cert["id"] == "tetra":
+                base, ns = "Tetra", "M1Tetra"
+            else:
+                base, ns = f"RP2F{p}", f"M1RP2F{p}"
+            parts.append(emit_m1_ns(ns, base, p, cert["dims"], certc, cl["betti"]))
+    parts += [
+        "#print axioms M1Tetra.betti_cert",
+        "#print axioms M1Tetra.euler_certified",
+        "#print axioms M1Tetra.k1_cover",
+        "#print axioms M1Tetra.agree_rank_d1",
+        "#print axioms M1RP2F3.betti_cert",
+        "#print axioms M1RP2F2.betti_cert",
+    ]
+    return "\n\n".join(parts) + "\n", {(c["id"], cl[0]): cl for c, cls in screened for cl in cls}
+
+
+# ---------- 阴性对照 M1：三种伪证书必须被内核拒绝 ----------
+def build_tamper_m1(kernel_src, certdefs_src, tetra_cert, tetra_d1):
+    c = tetra_cert
+    # T1 伪造左逆（全零 N）；T2 基删一个仍谎称覆盖；T3 第一列系数全零（指鹿为马）
+    k1B_short = c["k1"][0][:-1]
+    k, i1B_len = len(c["i1"][0]), len(c["i1"][0])
+    bad_i1C = [[0] * i1B_len] + c["i1"][2][1:]
+    kernel_head = kernel_src.rstrip("\n") + "\n\n" + certdefs_src.rstrip("\n")
+    kl = len(kernel_head.splitlines())
+    tail = [
+        "",
+        "-- ======== M1 阴性对照：三条伪证书必须逐条编译失败 ========",
+        f"def d1t : Mat := {lean_mat(tetra_d1)}",
+        f"def k1B : Mat := {lean_mat(c['k1'][0])}",
+        f"def k1N_bad : Mat := {lean_mat([[0] * 6, [0] * 6, [0] * 6])}",
+        f"def k1C : List (List Nat) := {lean_lol(c['k1'][2])}",
+        f"def i1B : Mat := {lean_mat(c['i1'][0])}",
+        f"def i1N : Mat := {lean_mat(c['i1'][1])}",
+        f"def i1C_bad : List (List Nat) := {lean_lol(bad_i1C)}",
+        "theorem M1N1_fake_left_inverse : leftInvOK 2 k1N_bad k1B = true := rfl",
+        "theorem M1N2_short_basis_still_covers :"
+        " kerCover 2 d1t (" + lean_mat(k1B_short) + ") k1C = true := rfl",
+        "theorem M1N3_wrong_im_combos : imCover 2 4 d1t i1B i1C_bad = true := rfl",
+    ]
+    text = kernel_head + "\n" + "\n".join(tail) + "\n"
+    marks = {
+        "M1N1_fake_left_inverse": kl + 9,
+        "M1N2_short_basis_still_covers": kl + 10,
+        "M1N3_wrong_im_combos": kl + 11,
+    }
+    return text, marks
+
+
+# ---------- 运行 ----------
+def run_lean(path):
+    r = subprocess.run([str(LEAN_EXE), str(path)], capture_output=True,
+                       text=True, encoding="utf-8", errors="replace", timeout=2400)
+    return (r.stdout or "") + (r.stderr or "")
+
+
+def judge_pass(label, path, expect_errors=0, name_re=None, marks=None):
+    out = run_lean(path)
+    errs = out.count("error:")
+    ok = (errs == expect_errors) if marks is None else True
+    if errs != expect_errors:
+        ok = False
+        print(f"[kernel] {label}: error 数 {errs} ≠ 预期 {expect_errors}")
+        print(out[:2500])
+    if marks:
+        err_lines = {int(m.group(1)) for m in re.finditer(rf"{name_re}:(\d+):\d+: error:", out)}
+        for nm, ln in marks.items():
+            rejected = any(abs(e - ln) <= 3 for e in err_lines)
+            print(f"[negative-control] {nm} @line {ln}: " +
+                  ("REJECTED(符合预期)" if rejected else "ACCEPTED(严重！)"))
+            ok = ok and rejected
+    else:
+        print(f"[kernel] {label}: {'全部通过（0 error）' if errs == 0 else '见上'}")
+    for line in out.splitlines():
+        if "axioms" in line:
+            print("  " + line.strip())
+    return ok
+
+
+def m0_ns_blocks(screened):
+    blocks = []
+    for cert, claims in screened:
+        for (p, d1, d2, cl) in claims:
+            ns = cert["lean_namespace"] + (f"F{p}" if cert["id"] == "rp2" else "")
+            blocks.append(emit_ns(ns, p, cert["dims"], d1, d2, cl, EXTRAS[(cert["id"], p)]))
+    return blocks
+
+
+def build_m0(kernel_src, screened):
+    parts = [kernel_src.rstrip("\n"),
+             "-- ======== 以下由 tools/check.py 从证书发射；判定权在 Lean 内核 ========"]
+    parts += m0_ns_blocks(screened)
+    parts += [
+        "#print axioms Tetra.rank_d1",
+        "#print axioms Tetra.judge_ok",
+        "#print axioms Tetra.naive_rule_refuted",
+        "#print axioms RP2F2.naive_rule_coincides",
+        "#print axioms RP2F3.naive_rule_fails",
+        "#print axioms RP2F3.rule_swap_detected",
+    ]
+    return "\n\n".join(parts) + "\n"
+
+
 def emit_ns(name, p, dims, d1, d2, cl, extras):
     v, _, f = dims
     return "\n".join(
@@ -138,8 +460,7 @@ def emit_ns(name, p, dims, d1, d2, cl, extras):
             "theorem euler_poincare : alterSum (bettiF p dims d1 d2) == chi dims := rfl",
             "theorem judge_ok : judge p dims d1 d2 = true := rfl",
         ]
-        + extras
-        + [f"end {name}"]
+        + extras + [f"end {name}"]
     )
 
 
@@ -160,33 +481,14 @@ EXTRAS = {
 }
 
 
-def build_m0(kernel_src, screened):
-    parts = [kernel_src.rstrip("\n"),
-             "-- ======== 以下由 tools/check.py 从证书发射；判定权在 Lean 内核 ========"]
-    for cert, claims in screened:
-        for (p, d1, d2, cl) in claims:
-            ns = cert["lean_namespace"] + (f"F{p}" if cert["id"] == "rp2" else "")
-            parts.append(emit_ns(ns, p, cert["dims"], d1, d2, cl, EXTRAS[(cert["id"], p)]))
-    parts += [
-        "#print axioms Tetra.rank_d1",
-        "#print axioms Tetra.judge_ok",
-        "#print axioms Tetra.naive_rule_refuted",
-        "#print axioms RP2F2.naive_rule_coincides",
-        "#print axioms RP2F3.naive_rule_fails",
-        "#print axioms RP2F3.rule_swap_detected",
-    ]
-    return "\n\n".join(parts) + "\n"
-
-
-# ---------- 发射阴性对照（记录每条伪定理所在行号，要求 lean 在对应行报 error） ----------
 def build_tamper(kernel_src, d1_reduced):
     d2t = [[1, 1, 0, 0], [1, 0, 1, 0], [0, 1, 1, 0], [1, 0, 0, 1], [0, 1, 0, 1], [0, 0, 1, 1]]
-    d2t[3][0] = 0  # 去掉 e3×f0 的 +1 → 复形条件破坏
+    d2t[3][0] = 0
     kernel = kernel_src.rstrip("\n")
     kl = len(kernel.splitlines())
     tail = [
         "",
-        "-- ======== 阴性对照：以下三条 theorem 必须逐条编译失败 ========",
+        "-- ======== M0 阴性对照：以下三条 theorem 必须逐条编译失败 ========",
         f"def tetra_d1 : Mat := {lean_mat(d1_reduced)}",
         f"def tampered_d2 : Mat := {lean_mat(d2t)}",
         "theorem N1_wrong_rank : rankF 2 tetra_d1 = 4 := by decide",
@@ -199,57 +501,45 @@ def build_tamper(kernel_src, d1_reduced):
     return text, marks
 
 
-def run_lean(path):
-    r = subprocess.run([str(LEAN_EXE), str(path)], capture_output=True,
-                       text=True, encoding="utf-8", errors="replace", timeout=1200)
-    return (r.stdout or "") + (r.stderr or "")
-
-
 def main():
     if not LEAN_EXE.exists():
         print(f"FATAL: 找不到 lean.exe: {LEAN_EXE}")
         return 2
     certs_raw = json.loads(CERT.read_text(encoding="utf-8"))
     kernel_src = (LEAN_DIR / "Kernel.lean").read_text(encoding="utf-8")
+    certdefs_src = (LEAN_DIR / "CertDefs.lean").read_text(encoding="utf-8")
     ok = True
 
     screened = []
-    tetra_d1 = None
+    tetra_d1 = tetra_cert = None
     for cert in certs_raw["complexes"]:
         claims = pre_screen(cert)
         screened.append((cert, claims))
         if cert["id"] == "tetra":
             tetra_d1 = claims[0][1]
+            tetra_cert = gen_certificate(claims[0][0], cert["dims"],
+                                         claims[0][1], claims[0][2])
 
-    # ---- 正常裁决 ----
-    m0 = build_m0(kernel_src, screened)
-    (LEAN_DIR / "M0.lean").write_text(m0, encoding="utf-8")
-    out = run_lean(LEAN_DIR / "M0.lean")
-    errs = out.count("error:")
-    if errs == 0:
-        print("[kernel] M0.lean: 全部命题由 Lean 内核裁决通过（0 error）")
-    else:
-        ok = False
-        print(f"[kernel] M0.lean: {errs} 个 error —— 裁决未通过：")
-        print(out[:4000])
-    for line in out.splitlines():
-        if "axioms" in line:
-            print("  " + line.strip())
+    # ---- M0 判定 ----
+    (LEAN_DIR / "M0.lean").write_text(build_m0(kernel_src, screened), encoding="utf-8")
+    ok = judge_pass("M0.lean", LEAN_DIR / "M0.lean") and ok
 
-    # ---- 阴性对照 ----
+    # ---- M1 判定 ----
+    m1_text, _ = build_m1(kernel_src, certdefs_src, screened)
+    (LEAN_DIR / "M1.lean").write_text(m1_text, encoding="utf-8")
+    ok = judge_pass("M1.lean", LEAN_DIR / "M1.lean") and ok
+
+    # ---- M0 阴性对照 ----
     tam, marks = build_tamper(kernel_src, tetra_d1)
     (LEAN_DIR / "Tamper.lean").write_text(tam, encoding="utf-8")
-    out2 = run_lean(LEAN_DIR / "Tamper.lean")
-    err_line_nos = {int(m.group(1)) for m in
-                    re.finditer(r"Tamper\.lean:(\d+):\d+: error:", out2)}
-    for name, ln in marks.items():
-        rejected = any(abs(e - ln) <= 3 for e in err_line_nos)
-        print(f"[negative-control] {name} @line {ln}: " +
-              ("REJECTED(符合预期)" if rejected else "ACCEPTED(严重！)"))
-        if not rejected:
-            ok = False
-    if not ok:
-        print(out2[:4000])
+    ok = judge_pass("Tamper.lean", LEAN_DIR / "Tamper.lean",
+                    expect_errors=3, name_re=r"Tamper\.lean", marks=marks) and ok
+
+    # ---- M1 阴性对照 ----
+    tam2, marks2 = build_tamper_m1(kernel_src, certdefs_src, tetra_cert, tetra_d1)
+    (LEAN_DIR / "Tamper2.lean").write_text(tam2, encoding="utf-8")
+    ok = judge_pass("Tamper2.lean", LEAN_DIR / "Tamper2.lean",
+                    expect_errors=6, name_re=r"Tamper2\.lean", marks=marks2) and ok
 
     print(f"\nRESULT: {'ALL GREEN' if ok else 'FAILED'}")
     return 0 if ok else 1

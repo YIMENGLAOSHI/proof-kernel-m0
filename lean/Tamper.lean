@@ -137,7 +137,7 @@ def judge (p : Nat) (dims : List Nat) (d1 d2 : Mat) : Bool :=
   (matMulF p d1 d2 == zeroMat v f) &&
   (alterSum (bettiF p dims d1 d2) == chi dims)
 
--- ======== 阴性对照：以下三条 theorem 必须逐条编译失败 ========
+-- ======== M0 阴性对照：以下三条 theorem 必须逐条编译失败 ========
 def tetra_d1 : Mat := [[1, 1, 1, 0, 0, 0], [1, 0, 0, 1, 1, 0], [0, 1, 0, 1, 0, 1], [0, 0, 1, 0, 1, 1]]
 def tampered_d2 : Mat := [[1, 1, 0, 0], [1, 0, 1, 0], [0, 1, 1, 0], [0, 0, 0, 1], [0, 1, 0, 1], [0, 0, 1, 1]]
 theorem N1_wrong_rank : rankF 2 tetra_d1 = 4 := by decide
