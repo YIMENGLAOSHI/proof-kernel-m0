@@ -252,9 +252,20 @@ theorem escape_closed : (List.range 61).all (fun s => Nat.max (5 * s) 168 - Nat.
 theorem ok_control : (425 * 8) % 100 == 0 := by decide
 theorem ok_control3 : (4125 * 8) % 1000 == 0 := by decide
 end AppGrim
+
+namespace AppGrim2
+theorem row1_legal : (5 * 2) % 10 == 0 := rfl
+theorem row2_legal : (10 * 2) % 10 == 0 := rfl
+theorem total_legal_single : (10 * 4) % 10 == 0 := rfl
+theorem sums_T : 5 * 2 / 10 = 1 ∧ 10 * 2 / 10 = 2 ∧ 10 * 4 / 10 = 4 := by decide
+theorem cross_violation : 1 + 2 ≠ 4 := by decide
+theorem control_consistent : (75 * 4) % 100 == 0 ∧ 75 * 4 / 100 = 1 + 2 := by decide
+end AppGrim2
 #print axioms AppChem.naive_rule_refuted
 #print axioms AppChem.ker_cover
 #print axioms AppEpi.or_rr_far_common
 #print axioms AppEpi.or_rr_close_rare
 #print axioms AppGrim.escape_closed
 #print axioms AppGrim.ok_control
+#print axioms AppGrim2.cross_violation
+#print axioms AppGrim2.control_consistent

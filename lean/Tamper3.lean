@@ -224,7 +224,8 @@ def certOK (p : Nat) (d : Mat) (nSrc : Nat)
 def certBetti (k0 i1 k1 i2 k2 : Nat) : List Nat :=
   [k0 - i1, k1 - i2, k2]
 
--- ======== 应用层阴性对照：三条领域谎言必须逐条 REJECTED ========
+-- ======== 应用层阴性对照：四条领域谎言必须逐条 REJECTED ========
 theorem A1_rank_lie : rankF 2 [[1,1],[1,1]] = 2 := by decide
 theorem A2_or_equals_rr : 3600 * 1000 = 4000 * 600 := by decide
 theorem A3_grim_clean : (42 * 8) % 10 == 0 := by decide
+theorem A4_cross_clean : 1 + 2 = 4 := by decide

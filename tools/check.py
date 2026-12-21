@@ -570,12 +570,22 @@ def build_app(kernel_src, certdefs_src):
         "theorem ok_control : (425 * 8) % 100 == 0 := by decide",
         "theorem ok_control3 : (4125 * 8) % 1000 == 0 := by decide",
         "end AppGrim",
+        "\nnamespace AppGrim2",
+        "theorem row1_legal : (5 * 2) % 10 == 0 := rfl",
+        "theorem row2_legal : (10 * 2) % 10 == 0 := rfl",
+        "theorem total_legal_single : (10 * 4) % 10 == 0 := rfl",
+        "theorem sums_T : 5 * 2 / 10 = 1 ∧ 10 * 2 / 10 = 2 ∧ 10 * 4 / 10 = 4 := by decide",
+        "theorem cross_violation : 1 + 2 ≠ 4 := by decide",
+        "theorem control_consistent : (75 * 4) % 100 == 0 ∧ 75 * 4 / 100 = 1 + 2 := by decide",
+        "end AppGrim2",
         "#print axioms AppChem.naive_rule_refuted",
         "#print axioms AppChem.ker_cover",
         "#print axioms AppEpi.or_rr_far_common",
         "#print axioms AppEpi.or_rr_close_rare",
         "#print axioms AppGrim.escape_closed",
         "#print axioms AppGrim.ok_control",
+        "#print axioms AppGrim2.cross_violation",
+        "#print axioms AppGrim2.control_consistent",
     ]
     text = "\n".join([kernel_src.rstrip("\n"), certdefs_src.rstrip("\n")] + sections) + "\n"
 
@@ -583,13 +593,15 @@ def build_app(kernel_src, certdefs_src):
     kl = len(kl_text.splitlines())
     tail = [
         "",
-        "-- ======== 应用层阴性对照：三条领域谎言必须逐条 REJECTED ========",
+        "-- ======== 应用层阴性对照：四条领域谎言必须逐条 REJECTED ========",
         "theorem A1_rank_lie : rankF 2 [[1,1],[1,1]] = 2 := by decide",
         "theorem A2_or_equals_rr : 3600 * 1000 = 4000 * 600 := by decide",
         "theorem A3_grim_clean : (42 * 8) % 10 == 0 := by decide",
+        "theorem A4_cross_clean : 1 + 2 = 4 := by decide",
     ]
     tam = kl_text + "\n" + "\n".join(tail) + "\n"
-    marks = {"A1_rank_lie": kl + 3, "A2_or_equals_rr": kl + 4, "A3_grim_clean": kl + 5}
+    marks = {"A1_rank_lie": kl + 3, "A2_or_equals_rr": kl + 4,
+             "A3_grim_clean": kl + 5, "A4_cross_clean": kl + 6}
     return text, tam, marks
 
 
@@ -737,7 +749,7 @@ def main():
     ok = judge_pass("APP.lean", LEAN_DIR / "APP.lean") and ok
     (LEAN_DIR / "Tamper3.lean").write_text(app_tam, encoding="utf-8")
     ok = judge_pass("Tamper3.lean", LEAN_DIR / "Tamper3.lean",
-                    expect_errors=3, name_re=r"Tamper3\.lean", marks=app_marks) and ok
+                    expect_errors=4, name_re=r"Tamper3\.lean", marks=app_marks) and ok
 
     # ---- M2：cycle-rank 规则批量裁决 ----
     m2_text, m2_tam, m2_marks, m2_summary = build_m2(kernel_src)
@@ -749,6 +761,26 @@ def main():
     print("\n[m2-summary] 规则适用域测绘（内核裁决后）：")
     for (ns, r2, b1, cyc, verd, chii) in m2_summary:
         print(f"  {ns:8s} rank∂₂={r2} 真b₁={b1} 规则={cyc} χ={chii} → {verd}")
+
+    # ---- 5K 内核：Recognition.lean + Tamper5 ----
+    rec_path = LEAN_DIR / "Recognition.lean"
+    if rec_path.exists():
+        ok = judge_pass("Recognition.lean", rec_path) and ok
+        rec_src = rec_path.read_text(encoding="utf-8")
+        tam5 = rec_src.rstrip("\n") + "\n\n" + "\n".join([
+            "-- ======== 5K 内核阴性对照：三条谎言必须逐条 REJECTED ========",
+            "theorem L1_comfort_lie : Rec.refPreserved [false, false, false] = false := by decide",
+            "theorem L2_extractor_exists : ∃ E ∈ Rec.candidateEs,",
+            "    (E (Rec.visible Rec.w1) = Rec.w1.knows) && (E (Rec.visible Rec.w2) = Rec.w2.knows) := by decide",
+            "theorem L3_republish_repairs : Rec.canState [false, true] = true := by decide",
+        ]) + "\n"
+        (LEAN_DIR / "Tamper5.lean").write_text(tam5, encoding="utf-8")
+        lines5 = tam5.splitlines()
+        marks5 = {n: i + 1 for n in ("L1_comfort_lie", "L2_extractor_exists",
+                                     "L3_republish_repairs")
+                  for i, l in enumerate(lines5) if l.startswith("theorem " + n)}
+        ok = judge_pass("Tamper5.lean", LEAN_DIR / "Tamper5.lean",
+                        expect_errors=3, name_re=r"Tamper5\.lean", marks=marks5) and ok
 
     print(f"\nRESULT: {'ALL GREEN' if ok else 'FAILED'}")
     return 0 if ok else 1
