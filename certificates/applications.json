@@ -1,0 +1,35 @@
+{
+  "schema": "proof-kernel-m0/applications-v1",
+  "purpose": "同构判例：三个不同领域的『计数/换算规则』，各自含 (a) 真裁决 (b) 病规则反例 (c) 病规则恰好通过的机制留档。判定权在 Lean 内核（lean/APP.lean），本文件只是候选。",
+  "apps": [
+    {
+      "id": "chem_conservation",
+      "namespace": "AppChem",
+      "p": 2,
+      "desc": "化学反应网络的守恒量计数：计量矩阵 N（组分×反应，mod 2 简化符号），真值 = S - rank(N)；病规则 = S - R。实例：组分 E,S 两个同向反应（列相同）→ rank=1。",
+      "dims": [2, 2],
+      "matrix": [[1, 1], [1, 1]],
+      "claims": { "rank": 1, "true_count": 1, "naive_count": 0 }
+    },
+    {
+      "id": "epi_or_rr",
+      "namespace": "AppEpi",
+      "desc": "流行病学 OR≈RR 换装：四格表 a(处理事件) b(处理非事件) c(对照事件) d(对照非事件)。RR = (a/(a+b))/(c/(c+d))，OR = (a·d)/(b·c)。『OR 近似 RR』在基线事件常见时崩坏，基线罕见时恰好通过（假阴性机制）。",
+      "common": { "a": 40, "b": 60, "c": 10, "d": 90 },
+      "rare": { "a": 1, "b": 99, "c": 10, "d": 90 },
+      "claims": {
+        "common_or_num": 3600, "common_or_den": 600,
+        "common_rr_num": 4000, "common_rr_den": 1000,
+        "rare_or_num": 90, "rare_or_den": 990,
+        "rare_rr_num": 100, "rare_rr_den": 1000,
+        "tol_pct": 10
+      }
+    },
+    {
+      "id": "grim_integer",
+      "namespace": "AppGrim",
+      "desc": "GRIM 整数一致性：n=8 组报告均值 4.2（一位小数）→ 42×8=336，336 mod 10 = 6 ≠ 0 → 不可由任何整数和产生（精确违反）；且放宽 0.05 容差（|5s−168|<2 无整数解）也无法被舍入解释。对照：均值 4.25（425×8=3400 mod 100=0）合法。",
+      "claims": { "scaled_prod": 336, "scale": 10, "esc_a": 5, "esc_b": 168, "esc_k": 2, "esc_bound": 201, "ok_prod": 3400, "ok_mod": 100 }
+    }
+  ]
+}

@@ -501,6 +501,98 @@ def build_tamper(kernel_src, d1_reduced):
     return text, marks
 
 
+# =====================================================================
+# APP：同构不同类——三个新领域判例（化学守恒量 / 流行病学 OR↔RR / GRIM）
+# 每个判例同样给出：真裁决 + 病规则反例 + 病规则恰好通过的机制留档
+# =====================================================================
+
+APPS = ROOT / "certificates" / "applications.json"
+
+
+def build_app(kernel_src, certdefs_src):
+    apps = json.loads(APPS.read_text(encoding="utf-8"))
+    # ---- chem ----
+    chem = next(a for a in apps["apps"] if a["id"] == "chem_conservation")
+    p = chem["p"]
+    nmat = chem["matrix"]
+    r = rank_fp(p, nmat)
+    assert r == chem["claims"]["rank"], "chem rank 预筛失败"
+    # ker 基（穷举）
+    ker = [x for x in all_vecs(p, 2) if all(y == 0 for y in matvec(p, nmat, x))]
+    bidx = max_independent_subset(p, ker)
+    kB = [ker[j] for j in bidx]
+    kN = find_left_inverse(p, kB)
+    kC = []
+    for x in all_vecs(p, 2):
+        if all(y == 0 for y in matvec(p, nmat, x)):
+            kC.append(find_combo(p, kB, x))
+        else:
+            kC.append([])
+    assert len(kB) == chem["claims"]["true_count"]
+    # ---- epi ----
+    epi = next(a for a in apps["apps"] if a["id"] == "epi_or_rr")["claims"]
+    co, cd = epi["common_or_num"], epi["common_or_den"]
+    cr, cs = epi["common_rr_num"], epi["common_rr_den"]
+    ro, rd = epi["rare_or_num"], epi["rare_or_den"]
+    rr, rs = epi["rare_rr_num"], epi["rare_rr_den"]
+    assert co * 1000 != cr * cd and co * 1000 - cr * cd > (cr * cd) // 10
+    assert rr * rd - ro * rs <= (rr * rd) // 10  # rare: |99000-90000|=9000 ≤ 9900
+    # ---- grim ----
+    g = next(a for a in apps["apps"] if a["id"] == "grim_integer")["claims"]
+    assert g["scaled_prod"] == 42 * 8 and g["ok_prod"] == 425 * 8
+    assert (5 * 34) - 168 == 2 and abs(5 * 33 - 168) == 3  # 容差 2 严格小于无解
+
+    sections = [
+        "\nnamespace AppChem",
+        f"def nmat : Mat := {lean_mat(nmat)}",
+        f"def kB : Mat := {lean_mat(kB)}",
+        f"def kN : Mat := {lean_mat(kN)}",
+        f"def kC : List (List Nat) := {lean_lol(kC)}",
+        f"theorem rank_claim : rankF {p} nmat = {r} := rfl",
+        f"theorem ker_closed : kerClosed {p} nmat kB = true := rfl",
+        f"theorem ker_indp : leftInvOK {p} kN kB = true := rfl",
+        f"theorem ker_cover : kerCover {p} nmat kB kC = true := rfl",
+        "theorem true_count : 2 - rankF 2 nmat = 1 := rfl",
+        "theorem naive_count : 2 - 2 = 0 := rfl",
+        "theorem naive_rule_refuted : (2 - rankF 2 nmat) ≠ (2 - 2) := by decide",
+        "end AppChem",
+        "\nnamespace AppEpi",
+        "theorem or_common_val : (3600 : Nat) = 6 * 600 := rfl",
+        "theorem rr_common_val : (4000 : Nat) = 4 * 1000 := rfl",
+        "theorem or_ne_rr_common : 3600 * 1000 ≠ 4000 * 600 := by decide",
+        "theorem or_rr_far_common : 3600 * 1000 - 4000 * 600 > (4000 * 600) / 10 := by decide",
+        "theorem or_rr_close_rare : (100 * 990 - 90 * 1000) * 10 ≤ 100 * 990 := by decide",
+        "end AppEpi",
+        "\nnamespace AppGrim",
+        "theorem exact_fail : (42 * 8) % 10 ≠ 0 := by decide",
+        "theorem escape_closed :"
+        " (List.range 61).all (fun s => Nat.max (5 * s) 168 - Nat.min (5 * s) 168 >= 2) = true := by decide",
+        "theorem ok_control : (425 * 8) % 100 == 0 := by decide",
+        "theorem ok_control3 : (4125 * 8) % 1000 == 0 := by decide",
+        "end AppGrim",
+        "#print axioms AppChem.naive_rule_refuted",
+        "#print axioms AppChem.ker_cover",
+        "#print axioms AppEpi.or_rr_far_common",
+        "#print axioms AppEpi.or_rr_close_rare",
+        "#print axioms AppGrim.escape_closed",
+        "#print axioms AppGrim.ok_control",
+    ]
+    text = "\n".join([kernel_src.rstrip("\n"), certdefs_src.rstrip("\n")] + sections) + "\n"
+
+    kl_text = "\n".join([kernel_src.rstrip("\n"), certdefs_src.rstrip("\n")])
+    kl = len(kl_text.splitlines())
+    tail = [
+        "",
+        "-- ======== 应用层阴性对照：三条领域谎言必须逐条 REJECTED ========",
+        "theorem A1_rank_lie : rankF 2 [[1,1],[1,1]] = 2 := by decide",
+        "theorem A2_or_equals_rr : 3600 * 1000 = 4000 * 600 := by decide",
+        "theorem A3_grim_clean : (42 * 8) % 10 == 0 := by decide",
+    ]
+    tam = kl_text + "\n" + "\n".join(tail) + "\n"
+    marks = {"A1_rank_lie": kl + 3, "A2_or_equals_rr": kl + 4, "A3_grim_clean": kl + 5}
+    return text, tam, marks
+
+
 def main():
     if not LEAN_EXE.exists():
         print(f"FATAL: 找不到 lean.exe: {LEAN_EXE}")
@@ -540,6 +632,14 @@ def main():
     (LEAN_DIR / "Tamper2.lean").write_text(tam2, encoding="utf-8")
     ok = judge_pass("Tamper2.lean", LEAN_DIR / "Tamper2.lean",
                     expect_errors=6, name_re=r"Tamper2\.lean", marks=marks2) and ok
+
+    # ---- 应用层：同构不同类（化学 / 流行病学 / GRIM）----
+    app_text, app_tam, app_marks = build_app(kernel_src, certdefs_src)
+    (LEAN_DIR / "APP.lean").write_text(app_text, encoding="utf-8")
+    ok = judge_pass("APP.lean", LEAN_DIR / "APP.lean") and ok
+    (LEAN_DIR / "Tamper3.lean").write_text(app_tam, encoding="utf-8")
+    ok = judge_pass("Tamper3.lean", LEAN_DIR / "Tamper3.lean",
+                    expect_errors=3, name_re=r"Tamper3\.lean", marks=app_marks) and ok
 
     print(f"\nRESULT: {'ALL GREEN' if ok else 'FAILED'}")
     return 0 if ok else 1
