@@ -1,5 +1,9 @@
 # proof-kernel-m0
 
+> [!NOTE]
+> **📌 仓库状态** · 🟢 活跃 · `Lean` · 最近推送 2026-12-24 · 提交历史见 [commits](https://github.com/YIMENGLAOSHI/proof-kernel-m0/commits/main) · **审计工具族**
+> 🏠 [账户主页](https://github.com/YIMENGLAOSHI) ｜ 🗂 [全目录 garden-index](https://github.com/YIMENGLAOSHI/garden-index) ｜ 📜 [运营登记 garden-registry](https://github.com/YIMENGLAOSHI/garden-registry)
+
 数学形式化验证 MVP 的 **M0（通路验证）**：一条“证书 → 独立预筛 → Lean 内核裁决 → 阴性对照”的最小闭环，
 **不训练任何模型、不需要实验设备**，正确性由 Lean 4 类型检查内核独家裁决。
 
